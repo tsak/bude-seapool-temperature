@@ -22,7 +22,7 @@ type Config struct {
 	ApiUrl string `env:"MONNIT_API_URL"`
 
 	// Monnit refresh interval
-	RefreshInterval time.Duration `env:"MONNIT_REFRESH_INTERVAL" envDefault:"10m"`
+	RefreshInterval time.Duration `env:"MONNIT_REFRESH_INTERVAL" envDefault:"5m"`
 
 	// Image width
 	ImageWidth int `env:"IMAGE_WIDTH" envDefault:"2560"`
