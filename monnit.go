@@ -13,6 +13,14 @@ import (
 const DATE_FORMAT = "Mon, 02 Jan 2006 15:04:05"
 const CACHE_FILE = "monnit.json"
 
+// INITIAL_LOOKBACK is how far back we request data when there is no prior
+// update to base an incremental request on (e.g. first run, empty cache).
+const INITIAL_LOOKBACK = 7 * 24 * time.Hour
+
+// MIN_LOOKBACK is the shortest span we'll ever request, even if the last
+// update was more recent than this (e.g. a shorter refresh interval).
+const MIN_LOOKBACK = 30 * time.Minute
+
 type Monnit struct {
 	sync.RWMutex
 	sensorId     string
@@ -67,13 +75,23 @@ func (m *Monnit) LoadData() error {
 	m.Lock()
 	defer m.Unlock()
 
-	sdm := SensorDataMessages{
-		LastUpdated: time.Now(),
+	// Request from the last successful update onwards, falling back to
+	// INITIAL_LOOKBACK when we have no prior update to work from.
+	toDate := time.Now().UTC()
+	fromDate := toDate.Add(-INITIAL_LOOKBACK).UTC()
+	if m.lastData != nil && !m.lastData.LastUpdated.IsZero() {
+		fromDate = m.lastData.LastUpdated.UTC()
+	}
+	if maxFromDate := toDate.Add(-MIN_LOOKBACK); fromDate.After(maxFromDate) {
+		fromDate = maxFromDate
 	}
 
-	// Requesting from current time to seven days in the past
-	toDate := time.Now().UTC()
-	fromDate := toDate.AddDate(0, 0, -7).UTC()
+	slog.Debug("polling sensor", "last", fromDate, "current", toDate, "delta", toDate.Sub(fromDate))
+
+	sdm := SensorDataMessages{
+		LastUpdated: toDate,
+	}
+
 	req, err := http.NewRequest("GET", m.apiUrl, nil)
 	if err != nil {
 		slog.Error("error creating request", "error", err)
@@ -105,18 +123,28 @@ func (m *Monnit) LoadData() error {
 	}
 	defer res.Body.Close()
 
-	// Write cache while reading response body
-	f, _ := os.Create(CACHE_FILE)
-	r := io.TeeReader(res.Body, f)
-
 	// Parse response
-	err = json.NewDecoder(r).Decode(&sdm)
+	body, err := io.ReadAll(res.Body)
 	if err != nil {
+		slog.Error("error reading response body", "error", err)
+		return err
+	}
+	if err = json.Unmarshal(body, &sdm); err != nil {
 		slog.Error("error decoding JSON response", "error", err)
 		return err
 	}
 
-	// Update data
+	// Ignore empty results: keep the previous reading and cache, and leave
+	// LastUpdated as-is so the next poll retries from the same point.
+	if len(sdm.Messages) == 0 {
+		slog.Debug("no readings returned, ignoring result", "fromDate", fromDate, "toDate", toDate)
+		return nil
+	}
+
+	// Update cache and data
+	if err = os.WriteFile(CACHE_FILE, body, 0644); err != nil {
+		slog.Error("error writing cache file", "error", err)
+	}
 	m.lastData = &sdm
 
 	return nil
