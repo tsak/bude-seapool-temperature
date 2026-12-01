@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/gofiber/fiber/v2/log"
 	"log/slog"
+	"net/http"
 	"os"
 )
 
@@ -32,9 +32,17 @@ func main() {
 	}
 	slog.Debug("loaded application state", "state", sm.state, "filename", sm.filename)
 
-	// Set up Fiber app
-	app := FiberApp(cfg, sm, monnit)
+	// Set up HTTP server
+	handler, err := NewServer(cfg, sm, monnit)
+	if err != nil {
+		slog.Error("unable to set up server", "error", err)
+		os.Exit(1)
+	}
 
 	// Start app server
-	log.Fatal(app.Listen(cfg.Address))
+	slog.Info("listening", "address", cfg.Address)
+	if err := http.ListenAndServe(cfg.Address, handler); err != nil {
+		slog.Error("server stopped", "error", err)
+		os.Exit(1)
+	}
 }
